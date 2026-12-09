@@ -600,84 +600,164 @@ footer p {
     <p>© 2026 Caring AI. Барлық құқықтар қорғалған.</p>
 </footer>
 <script>
-// HTML элементтері
 const messages = document.getElementById("messages");
 const userInput = document.getElementById("userInput");
 const typing = document.getElementById("typing");
 const sendBtn = document.getElementById("sendBtn");
-// Хабарламаны экранға шығару
+
+// Әңгіме тарихы
+let chatHistory = [];
+
 function addMessage(text, sender) {
     const message = document.createElement("div");
     message.className = "message " + sender;
+
     const content = document.createElement("div");
     content.className = "message-content";
-    // Қауіпсіз түрде мәтін енгізу
     content.textContent = text;
+
     message.appendChild(content);
     messages.appendChild(message);
     messages.scrollTop = messages.scrollHeight;
+
+    return content;
 }
-// Gemini AI-ге сұрақ жіберу
-async function getAnswer(text) {
+
+// Жауапты біртіндеп қабылдау
+async function streamChat(messagesHistory, onText) {
     const response = await fetch("/api/chat", {
         method: "POST",
         headers: {
             "Content-Type": "application/json"
         },
         body: JSON.stringify({
-            message: text
+            messages: messagesHistory
         })
     });
-    const data = await response.json();
+
     if (!response.ok) {
-        throw new Error(data.error || "AI қатесі");
+        throw new Error("Сервер қатесі: " + response.status);
     }
-    return data.reply;
+
+    if (!response.body) {
+        throw new Error("Серверден жауап ағыны келмеді");
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+
+    let buffer = "";
+
+    while (true) {
+        const { done, value } = await reader.read();
+
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+
+        const events = buffer.split("\n\n");
+        buffer = events.pop() || "";
+
+        for (const event of events) {
+            const line = event
+                .split("\n")
+                .find(item => item.startsWith("data:"));
+
+            if (!line) continue;
+
+            const data = line.slice(5).trim();
+
+            if (data === "[DONE]") return;
+
+            const result = JSON.parse(data);
+
+            if (result.error) {
+                throw new Error(result.error);
+            }
+
+            if (result.text) {
+                onText(result.text);
+            }
+        }
+    }
 }
+
 // Хабарлама жіберу
 async function sendMessage() {
     const text = userInput.value.trim();
-    if (!text || sendBtn.disabled) {
-        return;
-    }
+
+    if (!text || sendBtn.disabled) return;
+
     addMessage(text, "user");
+
     userInput.value = "";
     sendBtn.disabled = true;
     typing.style.display = "block";
+
+    // Қолданушы сұрағын тарихқа қосу
+    chatHistory.push({
+        role: "user",
+        parts: [{ text: text }]
+    });
+
+    // AI жауабына бос орын дайындау
+    const answerElement = addMessage("", "bot");
+    let answer = "";
+
     try {
-        const answer = await getAnswer(text);
-        addMessage(answer, "bot");
+        await streamChat(chatHistory, (chunk) => {
+            answer += chunk;
+            answerElement.textContent = answer;
+            messages.scrollTop = messages.scrollHeight;
+        });
+
+        chatHistory.push({
+            role: "model",
+            parts: [{ text: answer }]
+        });
+
     } catch (error) {
         console.error("Қате:", error);
-        addMessage(
-            "Кешіріңіз, қазір AI-мен байланысу мүмкін болмады. Кейінірек қайталап көріңіз.",
-            "bot"
-        );
+
+        answerElement.textContent =
+            "Кешіріңіз, қазір AI-мен байланысу мүмкін болмады. Кейінірек қайталап көріңіз.";
+
+        // Сәтсіз сұрақты тарихтан алып тастау
+        chatHistory.pop();
+
     } finally {
         typing.style.display = "none";
         sendBtn.disabled = false;
         userInput.focus();
     }
 }
-// Дайын сұрақты жіберу
+
+// Дайын сұрақтар
 function quickAsk(text) {
     if (sendBtn.disabled) return;
+
     userInput.value = text;
     sendMessage();
 }
+
 // Enter арқылы жіберу
 userInput.addEventListener("keydown", function(event) {
     if (event.key === "Enter") {
         sendMessage();
     }
 });
-// Жаңа чат ашу
+
+// Жаңа чат
 function newChat() {
     messages.innerHTML = "";
+
+    chatHistory = [];
+
     addMessage(
         "Сәлем! 💜 Мен Caring AI көмекшісімін. Сізге қалай көмектесе аламын?",
         "bot"
     );
+
     userInput.value = "";
     userInput.focus();
 }

@@ -22,11 +22,18 @@ export default async function handler(req, res) {
   }
 
   const contents = messages.map((msg) => ({
-    role: msg.role === "assistant" ? "model" : "user",
-    parts: [{
-      text: String(msg.content || msg.text || "")
-    }]
-  }));
+  role: msg.role === "model" || msg.role === "assistant"
+    ? "model"
+    : "user",
+  parts: [{
+    text: String(
+      msg.parts?.map(part => part.text || "").join("") ||
+      msg.content ||
+      msg.text ||
+      ""
+    )
+  }]
+}));
 
   const systemInstruction = `
 Сенің атың Caring AI.
