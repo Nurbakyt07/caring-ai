@@ -1,5 +1,4 @@
 export default async function handler(req, res) {
-  // Тек POST сұранысын қабылдау
   if (req.method !== "POST") {
     return res.status(405).json({
       error: "Бұл әдіске рұқсат жоқ."
@@ -10,7 +9,7 @@ export default async function handler(req, res) {
 
   if (!API_KEY) {
     return res.status(500).json({
-      error: "API кілті табылмады."
+      error: "GEMINI_API_KEY табылмады. Vercel баптауларын тексеріңіз."
     });
   }
 
@@ -19,35 +18,29 @@ export default async function handler(req, res) {
 
     if (!Array.isArray(messages) || messages.length === 0) {
       return res.status(400).json({
-        error: "Хабарлама бос болмауы керек."
+        error: "Хабарламалар тізімі бос."
       });
     }
 
-    // Хабарламаларды Gemini форматына келтіру
     const contents = messages
       .map((msg) => {
-        const role =
-          msg.role === "model" || msg.role === "assistant"
-            ? "model"
-            : "user";
-
-        const text = (
-          msg.parts?.map((part) => part.text || "").join("") ||
-          msg.content ||
-          msg.text ||
-          ""
-        ).trim();
+        const text = msg.parts
+          ? msg.parts.map((part) => part.text || "").join("")
+          : String(msg.content || msg.text || "");
 
         return {
-          role,
+          role:
+            msg.role === "model" || msg.role === "assistant"
+              ? "model"
+              : "user",
           parts: [{ text }]
         };
       })
-      .filter((msg) => msg.parts[0].text.length > 0);
+      .filter((msg) => msg.parts[0].text.trim() !== "");
 
     if (contents.length === 0) {
       return res.status(400).json({
-        error: "Жіберілген хабарлама бос."
+        error: "Жіберілген мәтін бос."
       });
     }
 
@@ -61,95 +54,54 @@ export default async function handler(req, res) {
 - Жұмыс іздеуге көмектесу.
 - Отбасылық мәселелер бойынша кеңес беру.
 - Эмоционалдық қолдау көрсету.
-- Білім және күнделікті өмір туралы сұрақтарға жауап беру.
 
-ТІЛ:
-- Әрқашан қазақ тілінде жауап бер.
-- Қарапайым әрі түсінікті сөйле.
-- Қолданушы басқа тілде жазса да, қазақ тілінде жауап бер.
-
-ЖАУАП:
-- Қысқа әрі нақты жауап бер.
-- Әдетте 2-5 сөйлем қолдан.
-- Жалған ақпарат берме.
-- Ақпарат нақты болмаса, оны ашық айт.
-- Қолданушыға құрметпен қара.
+Әрқашан қазақ тілінде жауап бер.
+Қарапайым әрі түсінікті сөйле.
+Қысқа әрі нақты жауап бер.
+Жалған ақпарат берме.
 `;
 
     const response = await fetch(
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:streamGenerateContent?alt=sse&key=" +
+        encodeURIComponent(API_KEY),
       {
         method: "POST",
         headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": API_KEY
+          "Content-Type": "application/json"
         },
         body: JSON.stringify({
           systemInstruction: {
-            parts: [
-              { text: systemInstruction }
-            ]
+            parts: [{ text: systemInstruction }]
           },
           contents,
           generationConfig: {
             temperature: 0.5,
-            maxOutputTokens: 400,
-            topP: 0.8
+            maxOutputTokens: 400
           }
         })
       }
     );
 
     if (!response.ok) {
-      const errorText = await response.text();
+      const errorDetails = await response.text();
 
-      console.error("Gemini API қатесі:", errorText);
+      console.error("Gemini API қатесі:", response.status, errorDetails);
 
-      return res.status(502).json({
-        error: "Gemini қызметінен жауап алу мүмкін болмады."
+      return res.status(response.status).json({
+        error: "Gemini қатесі: " + errorDetails
       });
     }
 
-    // Streaming режимі
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
-      "Connection": "keep-alive",
-      "X-Accel-Buffering": "no"
+      "Connection": "keep-alive"
     });
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
 
     let buffer = "";
-
-    function processEvent(event) {
-      const lines = event.split("\n");
-
-      for (const line of lines) {
-        if (!line.startsWith("data:")) continue;
-
-        const json = line.slice(5).trim();
-
-        if (!json || json === "[DONE]") continue;
-
-        try {
-          const data = JSON.parse(json);
-
-          const answer = data.candidates?.[0]?.content?.parts
-            ?.map((part) => part.text || "")
-            .join("");
-
-          if (answer) {
-            res.write(
-              `data: ${JSON.stringify({ text: answer })}\n\n`
-            );
-          }
-        } catch (error) {
-          console.error("JSON өңдеу қатесі:", error);
-        }
-      }
-    }
 
     while (true) {
       const { done, value } = await reader.read();
@@ -158,22 +110,32 @@ export default async function handler(req, res) {
 
       buffer += decoder.decode(value, { stream: true });
 
-      buffer = buffer.replace(/\r\n/g, "\n");
-
-      const events = buffer.split("\n\n");
-
+      const events = buffer.split(/\r?\n\r?\n/);
       buffer = events.pop() || "";
 
       for (const event of events) {
-        processEvent(event);
+        const line = event
+          .split(/\r?\n/)
+          .find((item) => item.startsWith("data:"));
+
+        if (!line) continue;
+
+        const json = line.slice(5).trim();
+
+        if (!json || json === "[DONE]") continue;
+
+        const data = JSON.parse(json);
+
+        const answer = data.candidates?.[0]?.content?.parts
+          ?.map((part) => part.text || "")
+          .join("");
+
+        if (answer) {
+          res.write(
+            `data: ${JSON.stringify({ text: answer })}\n\n`
+          );
+        }
       }
-    }
-
-    // Соңғы қалған деректерді өңдеу
-    buffer += decoder.decode();
-
-    if (buffer.trim()) {
-      processEvent(buffer);
     }
 
     res.write("data: [DONE]\n\n");
@@ -184,14 +146,14 @@ export default async function handler(req, res) {
 
     if (!res.headersSent) {
       return res.status(500).json({
-        error: "Жауап алу кезінде қате пайда болды."
+        error: error.message || "Серверде қате пайда болды."
       });
     }
 
     if (!res.writableEnded) {
       res.write(
         `data: ${JSON.stringify({
-          error: "Жауап алу кезінде қате пайда болды."
+          error: error.message || "Жауап алу кезінде қате пайда болды."
         })}\n\n`
       );
 
